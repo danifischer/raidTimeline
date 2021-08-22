@@ -1,14 +1,18 @@
-﻿using raidTimelineLogic.Models;
+﻿using raidTimelineLogic.Helper;
+using raidTimelineLogic.Models;
 using System.Linq;
 using System.Web;
 
 namespace raidTimelineLogic.Mechanics.Strategies
 {
-	internal class TrioMechanics : IMechanics
+	internal class TrioMechanics : BaseMechanics
 	{
-		internal readonly string EncounterIcon = "https://i.imgur.com/UZZQUdf.png";
-
-		public string CreateHtml(RaidModel model)
+		public TrioMechanics()
+		{
+			EncounterIcon = "https://i.imgur.com/UZZQUdf.png";
+		}
+		
+		public override string CreateHtml(RaidModel model)
 		{
 			var top = "";
 			top += @"<table class=""mechanicsTable"" style=""display: none;"">";
@@ -34,17 +38,12 @@ namespace raidTimelineLogic.Mechanics.Strategies
 			return top;
 		}
 
-		public string GetEncounterIcon()
+		public override void Parse(dynamic logData, PlayerModel playerModel)
 		{
-			return EncounterIcon;
-		}
+			PrepareParsing(logData, playerModel);
 
-		public void Parse(dynamic logData, PlayerModel playerModel)
-		{
-			var mechanics = logData.phases[0].mechanicStats[playerModel.Index];
-
-			var cone = (int)mechanics[1][0];
-			var tornado = (int)mechanics[2][0];
+			var cone = playerModel.Mechanics.GetOrDefault("Zane Cone");
+			var tornado = playerModel.Mechanics.GetOrDefault("Tornado");
 
 			playerModel.Mechanics.Add("trio_cone", cone);
 			playerModel.Mechanics.Add("trio_tornado", tornado);
