@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Boss statistics</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark light;
+    --bg:#0d1016; --surface:#151a22; --surface-2:#1d232d; --line:#283040; --text:#e8ebf2; --muted:#8b94a5;
+    --accent:#7aa8ff; --ok:#3fcf9b; --fail:#f2677a; --warn:#e5b455; --radius:14px; }
+  @media (prefers-color-scheme: light) { :root {
+    --bg:#f3f5fb; --surface:#fff; --surface-2:#eef1f8; --line:#dde2ee; --text:#1a2133; --muted:#667085;
+    --accent:#3d6fe0; --ok:#14a06f; --fail:#d6425a; --warn:#b7791f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 system-ui,"Segoe UI",sans-serif; }
+  main { max-width:1000px; margin:0 auto; padding:24px 16px 80px; }
+  h1 { margin:0 0 4px; font-size:26px; } h1 small { color:var(--muted); font-weight:400; font-size:15px; }
+  h2 { font-size:16px; margin:0 0 10px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:16px; }
+  .tile, .panel { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:12px 14px; }
+  .panel { margin-bottom:16px; overflow-x:auto; }
+  .tile b { display:block; font-size:22px; font-variant-numeric:tabular-nums; } .tile span { color:var(--muted); font-size:12px; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  th, td { padding:6px 10px; text-align:left; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; font-size:12px; } .r { text-align:right; }
+  tr:last-child td { border-bottom:0; }
+  tbody tr:hover td { background:var(--surface-2); }
+  circle { cursor:pointer; } circle:hover { stroke:var(--text); stroke-width:2; }
+  @media (max-width:600px) { main { padding:16px 10px 60px; } h1 { font-size:22px; } .tile { padding:9px 11px; } .tile b { font-size:19px; }
+    .panel { padding:10px 11px; } th, td { padding:6px 8px; } .tiles { grid-template-columns:repeat(3,1fr); gap:8px; } }
+  .ok { color:var(--ok); } .bad { color:var(--fail); } .muted { color:var(--muted); }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  svg { display:block; }
+  .chart { display:flex; }
+  .chart .scroll { flex:1; min-width:0; overflow-x:auto; }
+  .chart svg { flex:none; }
+  svg text { fill:var(--muted); font:11px system-ui,sans-serif; }
+  .bar { display:flex; align-items:center; gap:8px; margin:3px 0; font-size:13px; }
+  .bar i { display:block; height:14px; border-radius:4px; background:var(--accent); min-width:2px; }
+  .bar span:first-child { width:70px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .empty { color:var(--muted); }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script type="application/json" id="raid-data">{{data}}</script>
+<script>
+(function () {
+'use strict';
+const data = JSON.parse(document.getElementById('raid-data').textContent);
+const app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const dateOf = iso => new Date(iso);
+const dayKey = iso => iso.slice(0, 10);
+const dayLabel = key => key.slice(8, 10) + '.' + key.slice(5, 7) + '.' + key.slice(0, 4);
+const time = iso => iso.slice(11, 16);
+const dur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return h ? h + ':' + pad(m) + ':' + pad(s % 60) : m + ':' + pad(s % 60); };
+const hm = s => { const m = Math.round(s / 60); return m >= 60 ? Math.floor(m / 60) + 'h ' + pad(m % 60) + 'm' : m + 'm'; };
+const pct = v => (Math.round(v * 100) / 100).toString() + '%';
+const sum = a => a.reduce((x, y) => x + y, 0);
+const avg = a => a.length ? sum(a) / a.length : 0;
+const seconds = l => (dateOf(l.end) - dateOf(l.start)) / 1000;
+// Boss health left of a try: 0 for a kill, otherwise the target with the most health left.
+const hpOf = l => l.killed ? 0 : (l.hpLeft.length ? Math.max(...l.hpLeft) : 100);
+const palette = i => `hsl(${(i * 67) % 360} 70% 62%)`;
+
+// boss health (percent left) where a new phase starts, e.g. [70, 40, 10]
+const phases = (data.phases || []).slice().sort((a, b) => b - a);
+// number of the phase a try ended in: 0 = first phase (above the first limit), 1 = second, ...
+const phaseOf = hp => phases.filter(p => hp <= p).length;
+const phaseName = i => 'Phase ' + (i + 1);
+const logs = data.logs.slice().sort((a, b) => a.start.localeCompare(b.start));
+if (!logs.length) { app.innerHTML = '<p class="empty">No logs.</p>'; return; }
+
+const days = [];
+logs.forEach((l, i) => {
+  l.index = i; l.hp = hpOf(l); l.secs = seconds(l);
+  const k = dayKey(l.start);
+  let d = days[days.length - 1];
+  if (!d || d.key !== k) { d = { key: k, tries: [], color: palette(days.length) }; days.push(d); }
+  d.tries.push(l); l.day = d;
+});
+days.forEach(d => {
+  d.kills = d.tries.filter(t => t.killed).length;
+  d.best = Math.min(...d.tries.map(t => t.hp));
+  d.avgHp = avg(d.tries.filter(t => !t.killed).map(t => t.hp));
+  d.time = sum(d.tries.map(t => t.secs));
+  d.avgTry = avg(d.tries.map(t => t.secs));
+});
+
+const kills = logs.filter(l => l.killed);
+const wipes = logs.filter(l => !l.killed);
+const bestWipe = wipes.length ? wipes.reduce((a, b) => b.hp < a.hp ? b : a) : null;
+const fastest = kills.length ? kills.reduce((a, b) => b.secs < a.secs ? b : a) : null;
+const name = logs[0].name;
+
+function tile(value, label) { return `<div class="tile"><b>${value}</b><span>${esc(label)}</span></div>`; }
+const link = (l, text) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${text}</a>`;
+const table = (head, rows) => `<table><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+
+// progress of every try: boss health left, one dot per try, coloured by day, line = best of the day.
+// The plot scrolls sideways (about STEP pixels per try, newest at the right), the axes stay in place.
+function progress() {
+  const STEP = 16, H = 300, PAD = 14, T = 12, B = 30, AX = 40, narrow = app.clientWidth < 600, RX = phases.length ? (narrow ? 38 : 78) : 0;
+  const n = logs.length, ph = H - T - B;
+  const room = Math.max(300, app.clientWidth - 2 * 15 - AX - RX - 8);
+  const pw = Math.max(room, n * STEP + 2 * PAD);
+  const step = n > 1 ? (pw - 2 * PAD) / (n - 1) : 0;
+  const x = i => n === 1 ? pw / 2 : PAD + step * i;
+  const y = hp => T + ph * (hp / 100);
+  const bounds = [0, ...phases.slice().sort((p, q) => p - q), 100]; // from the kill upwards in health left
+
+  let axis = `<svg class="ax" width="${AX}" height="${H}" aria-hidden="true">`;
+  for (const g of [0, 25, 50, 75, 100]) axis += `<text x="${AX - 6}" y="${y(g) + 4}" text-anchor="end">${g}%</text>`;
+  axis += '</svg>';
+
+  let right = '';
+  if (phases.length) {
+    right = `<svg class="ax" width="${RX}" height="${H}" aria-hidden="true">`;
+    for (let k = 0; k < bounds.length - 1; k++) {
+      const lo = bounds[k], hi = bounds[k + 1];
+      right += `<text x="8" y="${(y(lo) + y(hi)) / 2 - 1}">${narrow ? 'P' + (phases.length - k + 1) : phaseName(phases.length - k)}${narrow ? '' : `<tspan x="8" dy="12" opacity=".7">${hi}-${lo}%</tspan>`}</text>`;
+    }
+    right += '</svg>';
+  }
+
+  let s = `<svg width="${pw}" height="${H}" role="img" aria-label="Boss health left per try">`;
+  for (const g of [0, 25, 50, 75, 100]) s += `<line x1="0" x2="${pw}" y1="${y(g)}" y2="${y(g)}" stroke="var(--line)"/>`;
+  // the phases as bands, every other one tinted
+  for (let k = 0; k < bounds.length - 1 && phases.length; k++)
+    s += `<rect x="0" y="${y(bounds[k])}" width="${pw}" height="${y(bounds[k + 1]) - y(bounds[k])}" fill="var(--accent)" opacity="${k % 2 ? 0.07 : 0}"/>`;
+  days.forEach((d, di) => {
+    const first = d.tries[0].index, last = d.tries[d.tries.length - 1].index;
+    if (di > 0) s += `<line x1="${x(first) - step / 2}" x2="${x(first) - step / 2}" y1="${T}" y2="${H - B}" stroke="var(--line)" stroke-dasharray="3 4"/>`;
+    s += `<text x="${(x(first) + x(last)) / 2}" y="${H - 10}" text-anchor="middle">${dayLabel(d.key).slice(0, 5)}</text>`;
+    s += `<line x1="${x(first) - 4}" x2="${x(last) + 4}" y1="${y(d.best)}" y2="${y(d.best)}" stroke="${d.color}" stroke-width="2" opacity=".55"/>`;
+  });
+  for (const l of logs) {
+    const tip = `${dayLabel(l.day.key)} ${time(l.start)} - ${l.killed ? 'kill' : pct(l.hp) + ' left'} after ${dur(l.secs)}`;
+    s += `<a href="${esc(l.url)}" target="_blank" rel="noopener"><circle cx="${x(l.index)}" cy="${y(l.hp)}" r="${l.killed ? 6 : 4}" fill="${l.killed ? 'var(--ok)' : l.day.color}"><title>${esc(tip)}</title></circle></a>`;
+  }
+  s += '</svg>';
+  return `<div class="chart">${axis}<div class="scroll">${s}</div>${right}</div>`;
+}
+
+// how many of the tries reached phase 2, 3, ... (a kill reached all of them)
+function reached(tries, i) { return tries.filter(t => t.killed || phaseOf(t.hp) >= i).length; }
+function reachedCells(tries) { return phases.map((_, k) => `<td class="r">${reached(tries, k + 1)}</td>`).join(''); }
+
+function perDay() {
+  const rows = days.map((d, i) => {
+    const prev = days[i - 1];
+    const trend = !prev ? '' : d.best < prev.best ? '<span class="ok" title="better than the previous day">▲</span>'
+      : d.best > prev.best ? '<span class="bad" title="worse than the previous day">▼</span>' : '';
+    return `<tr><td>${dayLabel(d.key)}</td><td class="r">${d.tries.length}</td><td class="r ${d.kills ? 'ok' : ''}">${d.kills}</td>` +
+      `<td class="r">${d.kills ? '<span class="ok">kill</span>' : pct(d.best)} ${trend}</td>` +
+      `<td class="r">${isNaN(d.avgHp) || !d.avgHp ? '-' : pct(d.avgHp)}</td><td class="r">${dur(d.avgTry)}</td><td class="r">${dur(d.time)}</td>${reachedCells(d.tries)}</tr>`;
+  });
+  return table('<th>Day</th><th class="r">Tries</th><th class="r">Kills</th><th class="r">Best try</th><th class="r">Avg wipe (left)</th><th class="r">Avg try</th><th class="r">Time in fights</th>' +
+    phases.map((_, k) => `<th class="r" title="Tries that reached ${phaseName(k + 1)}">→ ${phaseName(k + 1)}</th>`).join(''), rows);
+}
+
+function phasePanel() {
+  if (!phases.length) return '';
+  const edges = [100, ...phases, 0];
+  const rows = edges.slice(0, -1).map((from, i) => {
+    const inPhase = wipes.filter(w => phaseOf(w.hp) === i);
+    const r = reached(logs, i);
+    return `<tr><td>${phaseName(i)}</td><td>${from}% - ${edges[i + 1]}%</td><td class="r">${inPhase.length}</td>` +
+      `<td class="r">${wipes.length ? Math.round(100 * inPhase.length / wipes.length) : 0}%</td>` +
+      `<td class="r">${r}</td><td class="r">${Math.round(100 * r / logs.length)}%</td></tr>`;
+  });
+  rows.push(`<tr><td>Kill</td><td></td><td class="r">-</td><td class="r"></td><td class="r ${kills.length ? 'ok' : ''}">${kills.length}</td><td class="r">${Math.round(100 * kills.length / logs.length)}%</td></tr>`);
+  return `<div class="panel"><h2>Phases</h2>${table('<th>Phase</th><th>Boss health</th><th class="r" title="Tries that ended in this phase">Wipes here</th><th class="r">Share of wipes</th><th class="r" title="Tries that got at least this far">Reached</th><th class="r">of all tries</th>', rows)}</div>`;
+}
+
+function buckets() {
+  if (!wipes.length) return '<p class="empty">No wipes.</p>';
+  const counts = Array(10).fill(0);
+  wipes.forEach(w => counts[Math.min(9, Math.floor(w.hp / 10))]++);
+  const max = Math.max(...counts);
+  return counts.map((c, i) => `<div class="bar"><span>${i * 10}-${i * 10 + 10}%</span><i style="width:${Math.round(260 * c / max)}px"></i><span>${c}</span></div>`).join('');
+}
+
+// without a definition of the boss the columns are just the most frequent mechanics ("gen_" keys), which are hits, not fails
+const generic = logs.some(l => l.columns.length && l.columns.every(c => c.key.startsWith('gen_')));
+const mechHead = generic
+  ? `<th class="r" title="Hits by the most frequent mechanics (${esc([...new Set(logs.flatMap(l => l.columns.map(c => c.title)))].join(', '))}); there is no definition for this boss yet">Mechanic hits / try</th>`
+  : '<th class="r" title="Failed mechanics of this boss per try">Mech fails / try</th>';
+
+function players() {
+  const acc = new Map();
+  for (const l of logs) {
+    const rankCols = l.columns.filter(c => c.rank);
+    for (const p of l.players.filter(p => !p.isNpc)) {
+      const a = acc.get(p.account) || { account: p.account, prof: p.profession, tries: 0, dps: [], down: 0, died: 0, mech: 0 };
+      a.tries++; a.dps.push(p.dps); a.down += p.downed; a.died += p.died; a.prof = p.profession;
+      a.mech += sum(rankCols.map(c => p.mechanics[c.key] ?? 0));
+      acc.set(p.account, a);
+    }
+  }
+  const list = [...acc.values()].sort((a, b) => b.tries - a.tries || avg(b.dps) - avg(a.dps));
+  const rows = list.map(a => `<tr><td>${esc(a.account)} <span class="muted">${esc(a.prof)}</span></td><td class="r">${a.tries}</td>` +
+    `<td class="r">${Math.round(avg(a.dps)).toLocaleString('en')}</td><td class="r">${Math.max(...a.dps).toLocaleString('en')}</td>` +
+    `<td class="r">${(a.mech / a.tries).toFixed(1)}</td><td class="r">${(a.down / a.tries).toFixed(1)}</td><td class="r">${(a.died / a.tries).toFixed(2)}</td></tr>`);
+  return table('<th>Player</th><th class="r">Tries</th><th class="r">Avg DPS</th><th class="r">Best DPS</th>' + mechHead + '<th class="r">Downed / try</th><th class="r">Died / try</th>', rows);
+}
+
+function recent() {
+  const rows = logs.slice(-15).reverse().map(l => `<tr><td>${link(l, dayLabel(l.day.key) + ' ' + time(l.start))}</td>` +
+    `<td class="r">${dur(l.secs)}</td><td class="r">${l.killed ? '<span class="ok">kill</span>' : pct(l.hp) + ' left'}</td></tr>`);
+  return table('<th>Try</th><th class="r">Duration</th><th class="r">Result</th>', rows);
+}
+
+app.innerHTML =
+  `<h1>${esc(name)}</h1>` +
+  `<p class="sub">${dayLabel(days[0].key)} - ${dayLabel(days[days.length - 1].key)} · ${logs.length} tries on ${days.length} days</p>` +
+  `<div class="tiles">${tile(logs.length, 'Tries')}${tile(kills.length, 'Kills')}` +
+  `${tile(kills.length ? 'kill' : bestWipe ? pct(bestWipe.hp) : '-', kills.length ? 'First kill: ' + dayLabel(kills[0].day.key) : 'Best wipe (health left)')}` +
+  `${tile(fastest ? dur(fastest.secs) : '-', 'Fastest kill')}${tile(dur(avg(logs.map(l => l.secs))), 'Avg try')}${tile(hm(sum(logs.map(l => l.secs))), 'Time in fights')}</div>` +
+  `<div class="panel"><h2>Boss health left per try</h2>${progress()}<p class="sub" style="margin:6px 0 0">Every dot is a try (click for the log), the line is the best try of the day. Scroll sideways for older tries. The closer to the top (0% boss health left), the closer to a kill.</p></div>` +
+  phasePanel() +
+  `<div class="panel"><h2>Days</h2>${perDay()}</div>` +
+  `<div class="panel"><h2>Where the wipes end</h2>${buckets()}</div>` +
+  `<div class="panel"><h2>Players</h2>${players()}</div>` +
+  `<div class="panel"><h2>Latest tries</h2>${recent()}</div>`;
+const scroller = app.querySelector('.scroll');
+if (scroller) scroller.scrollLeft = scroller.scrollWidth; // newest tries first in view
+document.title = name + ' - statistics';
+})();
+</script>
+</body>
+</html>

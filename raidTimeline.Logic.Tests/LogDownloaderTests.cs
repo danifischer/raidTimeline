@@ -110,6 +110,156 @@ public class LogDownloaderTests
             () => Create(handler).DownloadLogsForOneDayAsync(Token, Day(LogTime), default));
     }
 
+    private static object Upload(string id, DateTimeOffset time, string boss, bool isCm, DateTimeOffset? uploaded = null) =>
+        new
+        {
+            id,
+            permalink = BaseUrl + id,
+            encounterTime = time.ToUnixTimeSeconds(),
+            uploadTime = (uploaded ?? time).ToUnixTimeSeconds(),
+            encounter = new { boss, isCm }
+        };
+
+    [Fact]
+    public async Task DownloadLogs_BossAndCmFilter_OnlyLoadsMatchingLogs()
+    {
+        var handler = new StubHandler()
+            .WithUploadList(Token, 1, 1,
+                Upload("cm", LogTime, "Cairn the Indomitable", true),
+                Upload("normal", LogTime, "Cairn the Indomitable", false),
+                Upload("other", LogTime, "Samarog", true))
+            .WithLog("cm");
+
+        var models = await Create(handler).DownloadLogsAsync(Token, new DpsReportFilter(Boss: "cairn", ChallengeModeOnly: true),
+            null, null, default);
+
+        Assert.Equal(new[] { BaseUrl + "cm" }, models.Select(m => m.LogUrl));
+        Assert.DoesNotContain(handler.Requests, r => r.Contains("normal") || r.Contains("other"));
+    }
+
+    [Fact]
+    public async Task DownloadLogs_DateRange_StopsAtPagesBeforeTheRange()
+    {
+        var from = DateOnly.FromDateTime(LogTime.AddDays(-7).LocalDateTime);
+        var handler = new StubHandler()
+            .WithUploadList(Token, 1, 3, Upload("new", LogTime, "Cairn", true))
+            .WithUploadList(Token, 2, 3, Upload("old", LogTime.AddDays(-30), "Cairn", true))
+            .WithLog("new");
+
+        var models = await Create(handler).DownloadLogsAsync(Token, new DpsReportFilter(From: from), null, null, default);
+
+        Assert.Equal(new[] { BaseUrl + "new" }, models.Select(m => m.LogUrl));
+        Assert.Equal(2, handler.Requests.Count(r => r.Contains("getUploads")));
+    }
+
+    [Fact]
+    public async Task DownloadLogs_LaterPagesReportZeroPages_StillReadsAllPages()
+    {
+        var handler = new StubHandler()
+            .WithUploadList(Token, 1, 3, Upload("p1", LogTime, "Cairn", true))
+            .WithUploadList(Token, 2, 3, Upload("p2", LogTime, "Cairn", true))
+            .WithUploadList(Token, 3, 3, Upload("p3", LogTime, "Cairn", true))
+            .WithLog("p1").WithLog("p2").WithLog("p3");
+
+        var models = await Create(handler).DownloadLogsAsync(Token, new DpsReportFilter(), null, null, default);
+
+        Assert.Equal(3, models.Count);
+    }
+
+    [Theory]
+    [InlineData("28106")]
+    [InlineData("0x6DCA")]
+    public async Task DownloadLogs_BossById_MatchesUnnamedBosses(string boss)
+    {
+        var unnamed = new
+        {
+            id = "new", permalink = BaseUrl + "new", encounterTime = LogTime.ToUnixTimeSeconds(),
+            uploadTime = LogTime.ToUnixTimeSeconds(), encounter = new { boss = "DPS.Report", bossId = 28106, isCm = true }
+        };
+        var handler = new StubHandler()
+            .WithUploadList(Token, 1, 1, unnamed, Upload("other", LogTime, "Cairn", true))
+            .WithLog("new");
+
+        var models = await Create(handler).DownloadLogsAsync(Token, new DpsReportFilter(Boss: boss), null, null, default);
+
+        Assert.Equal(new[] { BaseUrl + "new" }, models.Select(m => m.LogUrl));
+    }
+
+    [Fact]
+    public async Task DownloadLogs_UploadIndex_SecondRunOnlyReadsUntilTheFirstKnownUpload()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "rta-index-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var first = new StubHandler()
+                .WithUploadList(Token, 1, 2, Upload("b", LogTime, "Cairn", true))
+                .WithUploadList(Token, 2, 2, Upload("a", LogTime.AddHours(-1), "Cairn", true))
+                .WithLog("a").WithLog("b");
+            await Create(first).DownloadLogsAsync(Token, new DpsReportFilter(), folder, null, default);
+
+            // page 2 does not exist anymore: reading it would fail, but the second run stops at the known "b"
+            var second = new StubHandler()
+                .WithUploadList(Token, 1, 2, Upload("c", LogTime.AddHours(1), "Cairn", true), Upload("b", LogTime, "Cairn", true))
+                .WithLog("c");
+            var models = await Create(second).DownloadLogsAsync(Token, new DpsReportFilter(), folder, null, default);
+
+            Assert.Equal(new[] { BaseUrl + "a", BaseUrl + "b", BaseUrl + "c" }, models.Select(m => m.LogUrl));
+            Assert.Single(second.Requests, r => r.Contains("getUploads"));
+
+            // --refresh reads everything again (and fails here, as page 2 is gone)
+            await Assert.ThrowsAsync<HttpRequestException>(() =>
+                Create(second).DownloadLogsAsync(Token, new DpsReportFilter(), folder, null, default, refresh: true));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadLogs_UploadIndex_OfAnotherTokenIsIgnored()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "rta-index-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var handler = new StubHandler()
+                .WithUploadList(Token, 1, 1, Upload("a", LogTime, "Cairn", true)).WithLog("a")
+                .WithUploadList("other", 1, 1, Upload("x", LogTime, "Cairn", true)).WithLog("x");
+            await Create(handler).DownloadLogsAsync(Token, new DpsReportFilter(), folder, null, default);
+
+            var models = await Create(handler).DownloadLogsAsync("other", new DpsReportFilter(), folder, null, default);
+
+            Assert.Equal(new[] { BaseUrl + "x" }, models.Select(m => m.LogUrl));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadLogs_Cache_LoadsEachLogOnlyOnce()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "rta-cache-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var handler = new StubHandler()
+                .WithUploadList(Token, 1, 1, Upload("one", LogTime, "Vale Guardian", false))
+                .WithLog("one");
+            var downloader = Create(handler);
+
+            await downloader.DownloadLogsAsync(Token, new DpsReportFilter(), folder, null, default);
+            var models = await downloader.DownloadLogsAsync(Token, new DpsReportFilter(), folder, null, default);
+
+            Assert.Single(models);
+            Assert.Equal(1, handler.Requests.Count(r => r.Contains("getJson")));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
+
     private static LogDownloader Create(StubHandler handler) => new(new HttpClient(handler));
 
     /// <summary>Stands in for dps.report so tests never touch the network. Unknown urls return 404.</summary>
@@ -132,6 +282,13 @@ public class LogDownloaderTests
                 })
             });
             _responses[$"{BaseUrl}getUploads?userToken={Uri.EscapeDataString(token)}&page={page}"] = body;
+            return this;
+        }
+
+        internal StubHandler WithUploadList(string token, int page, int pages, params object[] uploads)
+        {
+            _responses[$"{BaseUrl}getUploads?userToken={Uri.EscapeDataString(token)}&page={page}"] =
+                JsonConvert.SerializeObject(new { pages = page == 1 ? pages : 0, uploads }); // like dps.report: only page 1 knows the count
             return this;
         }
 

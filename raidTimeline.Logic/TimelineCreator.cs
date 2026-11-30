@@ -111,6 +111,22 @@ namespace raidTimeline.Logic
             _logger?.LogTrace("HTML Magic >>> Done");
         }
 
+#nullable enable
+        /// <summary>
+        /// Creates a stand-alone html page with the statistics of the tries at one boss (progress per try and day,
+        /// wipes, players). Meant for the logs of a single encounter over several days.
+        /// </summary>
+        public void BuildBossStatisticsFile(string path, string outputFileName, IEnumerable<RaidModel> models,
+            IReadOnlyList<double>? phases = null,
+            CancellationToken cancellationToken = new())
+        {
+            if (cancellationToken.IsCancellationRequested) return;
+
+            var json = TimelineDataBuilder.Build(models.ToList(), false, phases);
+            WriteHtmlFile(Path.Combine(path, outputFileName), json, "bossstats.html");
+        }
+#nullable restore
+
         /// <summary>
         /// Parse Elite Insights logs of one day from dps.report.
         /// </summary>
@@ -125,10 +141,21 @@ namespace raidTimeline.Logic
             return downloader.DownloadLogsForOneDay(token, day, cancellationToken);
         }
 
-        private static void WriteHtmlFile(string htmlFilePath, string json)
+#nullable enable
+        public IList<RaidModel> ParseFilesFromWeb(string token, DpsReportFilter filter, string? cacheFolder,
+            Action<int, int>? progress = null, CancellationToken cancellationToken = new(), bool refresh = false)
+        {
+            var downloader = new LogDownloader();
+            return downloader.DownloadLogsAsync(token, filter, cacheFolder, progress, cancellationToken, refresh)
+                .GetAwaiter().GetResult();
+        }
+
+#nullable restore
+
+        private static void WriteHtmlFile(string htmlFilePath, string json, string templateName = "template.html")
         {
             var assembly = Assembly.GetExecutingAssembly();
-            var resourceName = assembly.GetManifestResourceNames().Single(name => name.EndsWith("template.html"));
+            var resourceName = assembly.GetManifestResourceNames().Single(name => name.EndsWith(templateName));
 
             string html;
             using (var stream = assembly.GetManifestResourceStream(resourceName)!)

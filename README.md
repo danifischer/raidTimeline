@@ -156,6 +156,14 @@ an old one next to it is left alone, you can delete it.
 The table with the players who failed the most mechanics comes from the encounter (trigger) id of the log.
 Encounters without a definition (strikes, fractals, new content) show the three mechanics the players triggered most.
 
+#### Statistics of one boss over several weeks
+
+`rta parse boss <name> [--cm] [--from yyyyMMdd] [--to yyyyMMdd] [--phases 70,40,10] [-k] [-r]` loads every log of one boss from your dps.report
+uploads (the name only has to contain the text, e.g. `Cairn`; bosses dps.report does not know by name are listed as "DPS.Report", use their id then: `28106` or `0x6DCA`), builds `boss-<name>-stats.html` (a stand-alone statistics page: boss health left per try and day, days, where the wipes end, players, latest tries) and `boss-<name>.html` (the timeline, open the
+Boss tab) in your `outputPath` and prints tries, kills, fastest kill, best wipe and one line per day. The list of uploads and the logs are cached in the log folder of rta (`dpsreport-cache`), so a later
+run only reads the new uploads and loads the new logs (`--refresh` reads the whole list again).
+`--phases` takes the boss health (percent left) where a new phase starts; the statistics then draw the phases as bands in the chart and show how far every day got.
+
 #### dps.report upload
 
 Please use the dps.report upload with care and do not spam it with all logs that you have. 

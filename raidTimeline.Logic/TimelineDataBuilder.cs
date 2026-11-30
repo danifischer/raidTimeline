@@ -1,7 +1,9 @@
+#nullable enable
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using raidTimeline.Models.Models;
 
 namespace raidTimeline.Logic
@@ -23,10 +25,10 @@ namespace raidTimeline.Logic
 
         /// <param name="models">The encounters, in any order.</param>
         /// <param name="newestFirst">Whether the page lists the newest raid day first.</param>
-        internal static string Build(IEnumerable<RaidModel> models, bool newestFirst)
+        internal static string Build(IEnumerable<RaidModel> models, bool newestFirst, IReadOnlyList<double>? phases = null)
         {
             var logs = models.OrderBy(model => model.OccurenceStart).Select(ToLog).ToList();
-            return JsonSerializer.Serialize(new TimelineData(newestFirst, logs), Options);
+            return JsonSerializer.Serialize(new TimelineData(newestFirst, logs, phases), Options);
         }
 
         private static LogData ToLog(RaidModel model) => new(
@@ -57,7 +59,8 @@ namespace raidTimeline.Logic
             player.CombinedMechanics,
             player.Buffs.Select(buff => new BuffData(buff.Id, buff.Name, buff.Icon, buff.Stacking, buff.Value, buff.Stacks)).ToList());
 
-        private sealed record TimelineData(bool NewestFirst, IReadOnlyList<LogData> Logs);
+        private sealed record TimelineData(bool NewestFirst, IReadOnlyList<LogData> Logs,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<double>? Phases);
 
         private sealed record LogData(
             string Name, string Icon, int Id, bool Killed, string Start, string End, string Url,
