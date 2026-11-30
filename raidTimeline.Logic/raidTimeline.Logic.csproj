@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="bossstats.html" />
     <EmbeddedResource Include="template.html" Pack="true">
       <CopyToOutputDirectory>Never</CopyToOutputDirectory>
     </EmbeddedResource>
