@@ -2,6 +2,7 @@
 using raidTimeline.App.Helpers;
 using raidTimeline.App.Services.Interfaces;
 using raidTimeline.Database.Interfaces;
+using raidTimeline.Logic.DpsReport;
 using raidTimeline.Logic.Interfaces;
 using raidTimeline.Models.Models;
 
@@ -13,10 +14,14 @@ internal class ParserService : IParserService
     private readonly ConfigurationHelper _configurationHelper;
     private readonly IEliteInsightsService _eliteInsightsService;
 
+    private readonly AppPaths _paths;
+
     public ParserService(ITimelineCreator timelineCreator,
         ConfigurationHelper configurationHelper,
-        IEliteInsightsService eliteInsightsService)
+        IEliteInsightsService eliteInsightsService,
+        AppPaths paths)
     {
+        _paths = paths;
         _timelineCreator = timelineCreator;
         _configurationHelper = configurationHelper;
         _eliteInsightsService = eliteInsightsService;
@@ -216,6 +221,65 @@ internal class ParserService : IParserService
         }
 
         return models;
+    }
+
+    public void ParseBossFromDpsReport(string boss, bool challengeMode, DateOnly? from, DateOnly? to, bool killOnly,
+        bool reverse, bool refresh, IReadOnlyList<double>? phases, CancellationToken cancellationToken)
+    {
+        var cmText = challengeMode ? " CM" : "";
+        Spinner.Start($"Loading the logs of {boss}{cmText} from dps.report", spinner =>
+        {
+            if (string.IsNullOrWhiteSpace(_configurationHelper.Configuration.DpsReportToken))
+            {
+                spinner.Fail("There is no dpsReportToken in your settings (see rta config edit).");
+                return;
+            }
+
+            IList<RaidModel> models;
+            try
+            {
+                var filter = new DpsReportFilter(from, to, boss, challengeMode);
+                models = _timelineCreator.ParseFilesFromWeb(_configurationHelper.Configuration.DpsReportToken, filter,
+                    Path.Combine(_paths.LogDirectory, "dpsreport-cache"),
+                    (done, total) => spinner.Text = $"Loading the logs of {boss}{cmText} from dps.report: {done}/{total}",
+                    cancellationToken, refresh);
+            }
+            catch (HttpRequestException e)
+            {
+                spinner.Fail($"dps.report could not be reached: {e.Message}");
+                return;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                spinner.Info("Log parsing canceled.");
+                return;
+            }
+
+            if (killOnly) models = models.Where(model => model.Killed).ToList();
+
+            if (models.Count == 0)
+            {
+                spinner.Warn($"No logs of {boss}{cmText} found.");
+                return;
+            }
+
+            var slug = new string($"{boss}{cmText}".ToLowerInvariant()
+                .Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+            var fileName = $"boss-{slug}.html";
+            var statsFileName = $"boss-{slug}-stats.html";
+
+            spinner.Text = "Creating timeline and statistics";
+            var outputPath = _configurationHelper.Configuration.OutputPath;
+            _timelineCreator.BuildTimelineFile(outputPath, fileName, models, reverse, cancellationToken);
+            _timelineCreator.BuildBossStatisticsFile(outputPath, statsFileName, models, phases, cancellationToken);
+
+            spinner.Succeed($"{models.Count} logs");
+            Console.WriteLine($"Statistics: {Path.Combine(outputPath, statsFileName)}");
+            Console.WriteLine($"Timeline:   {Path.Combine(outputPath, fileName)}");
+            Console.WriteLine();
+            Console.WriteLine(string.Join(Environment.NewLine, BossSummary.Create(models.ToList())));
+        });
     }
 
     public void ParseLogsFromDpsReport(string? day, bool reverse, bool killOnly, bool filter,
